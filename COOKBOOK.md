@@ -1,276 +1,191 @@
 # COOKBOOK（中文）
 
-本文档面向这个 workspace 的当前快照，目标是：
+本手册已根据最新实现更新，面向两个目标：
 
-1. 先快速读懂论文在做什么。
-2. 再读懂代码各目录各自负责什么。
-3. 最后给出“论文每个部分如何复现”的可执行流程。
-
----
-
-## 1. 论文速读（先建立全局心智模型）
-
-论文：**A Minimal Task Reveals Emergent Path Integration and Object-Location Binding in a Predictive Sequence Model**（arXiv:2602.03490）
-
-### 1.1 任务设定（最小世界建模）
-
-- 场景是 2D 连续空间中的 token 世界（字母标签）。
-- 每个场景含 4-6 个 token，坐标范围约为 [-4, 4]。
-- 模型每一步输入：
-  - 当前 token 标签（26 维 one-hot）
-  - 一条“眼跳位移”向量（2 维）
-- 目标输出：下一步 token 标签（26 分类）。
-
-### 1.2 模型与训练
-
-- 核心模型是 3 层 GRU，hidden size 512。
-- 训练目标是 next-token prediction（交叉熵）。
-- 训练后冻结参数，在新场景中只靠序列内信息进行“上下文学习”（in-context learning）。
-
-### 1.3 论文核心结论（和后文代码复现一一对应）
-
-1. **Figure 1C**：模型在新场景中，随时间步推进准确率上升，约在 35 步后进入高位。
-2. **Figure 2B**：可以从隐状态线性解码出标签和绝对位置，支持 path integration 解释。
-3. **Figure 2C**：一致的 label-position tuple 解码优于“独立解码乘积基线”，支持绑定（binding）解释。
-4. **Figure 3A/3B**：干预实验显示记忆既稳定又可塑：
-   - 改标签时会先受旧绑定干扰，再逐渐覆盖。
-   - 在 35 步或 100 步后新增 token，都能学会新绑定。
-5. **Figure 4**：可学习 OOD 的 label-position 组合（例如训练中受限的 `k` 位置在测试中泛化）。
+1. 复现论文图（基于原始仓库与 paper_data）。
+2. 运行一个可维护、可训练、可推理的最小版本（已落地到 simple_gpn_interpretability_code）。
 
 ---
 
-## 2. Workspace 结构解读（按功能分层）
+## 1. 当前状态总览
 
-### 2.1 入口文件
+你现在有两套路径：
 
-- `simple_gpn_interpretability/paper_plots.ipynb`
-  - 用于复现实验图（主要是“加载现成结果并作图”）。
-- `simple_gpn_interpretability/decoding_analysis/run_decoders.ipynb`
-  - 用于重跑标签/位置/tuple 解码器。
-- `simple_gpn_interpretability/setup/train_model.py`
-  - 用于从零训练 GRU。
+- 路径 A（论文复现优先）：simple_gpn_interpretability
+- 路径 B（工程可运行优先）：simple_gpn_interpretability_code
 
-### 2.2 代码模块
+路径 B 已经完成最小闭环：
 
-- `simple_gpn_interpretability/setup/model.py`
-  - 定义 `GP_model`，包含普通前向和手动 GRU 展开（可返回层隐状态与门控）。
-- `simple_gpn_interpretability/setup/token_world.py`
-  - 世界与序列生成核心：`TokenWorld`、`generate_world_seq`、`expand_sequence` 等。
-- `simple_gpn_interpretability/setup/sequence_maker.py`
-  - 构造特定干预数据（如改标签、五边形世界等）的脚本入口。
-- `simple_gpn_interpretability/decoding_analysis/decoders.py`
-  - SVM 解码器（label / tuple / position）。
-- `simple_gpn_interpretability/decoding_analysis/decoder_helpers.py`
-  - 提取隐状态、批量跑解码、存储结果、绘图。
-- `simple_gpn_interpretability/Intervention_analysis/intervention_helpers.py`
-  - 干预分析指标统计与作图。
+- 连续 2D 世界构造（坐标范围 [-4, 4]）
+- 4-6 token 场景生成与 gaze 序列采样
+- 最小 GRU 网络训练
+- checkpoint 推理评估
 
-### 2.3 论文资产（已给好）
-
-- `simple_gpn_interpretability/paper_data/model/final_epoch_79.pth`
-  - 预训练模型权重。
-- `simple_gpn_interpretability/paper_data/sequences/*.pkl`
-  - 各类测试序列（pentagon、change/add/always_k 等）。
-- `simple_gpn_interpretability/paper_data/results/*.pkl`
-  - 预先计算好的解码结果。
-
-结论：你可以不训练模型，直接复现实验图。
 
 ---
 
-## 3. 快速复现（优先推荐：直接复现论文图）
+## 2. 新实现目录（simple_gpn_interpretability_code）
 
-### 3.1 环境准备
+### 2.1 核心入口
 
-在 `simple_gpn_interpretability` 目录执行：
+- run_minimal_train.py
+  - 训练入口，支持 profile 与超参数覆写。
+- run_inference.py
+  - 推理入口，加载 checkpoint 评估 per-timestep accuracy。
+
+### 2.2 包内模块
+
+- minimal_gpn/world.py
+  - TokenWorld、gaze 序列、批量 world 生成。
+  - 包含 build_4x4_range_world（按 [-4,4] 连续范围构造）。
+- minimal_gpn/model.py
+  - MinimalGPN（SharedLinear + GRU + readout）。
+- minimal_gpn/dataset.py
+  - process_data + OnTheFlySeqDataset（在线采样训练样本）。
+- minimal_gpn/train.py
+  - 训练循环、checkpoint 保存、评估函数。
+- minimal_gpn/config.py
+  - quick-smoke / medium-gpu8g / paper-like-ref 配置。
+- minimal_gpn/utils.py
+  - seed、device、run_dir、json 保存。
+
+### 2.3 依赖
+
+- requirements.txt
+
+---
+
+## 3. 快速开始（推荐先跑这条）
+
+如果你继续用 qwenenv，可直接执行：
 
 ```bash
-conda env create -f environment.yml
-conda activate interpretability-env
+cd simple_gpn_interpretability_code
+
+# 快速冒烟训练
+conda run -n qwenenv python run_minimal_train.py \
+  --profile quick-smoke \
+  --device cuda \
+  --output-dir outputs \
+  --run-name smoke_qwen
+
+# 推理评估（不画图版本）
+conda run -n qwenenv python run_inference.py \
+  --checkpoint outputs/smoke_qwen/epoch_1.pth \
+  --test-worlds 50
 ```
 
-然后打开 notebook：
+已验证本地可生成：
+
+- outputs/smoke_qwen/epoch_0.pth
+- outputs/smoke_qwen/epoch_1.pth
+- outputs/smoke_qwen/run_config.json
+- outputs/smoke_qwen/train_history.json
+- outputs/smoke_qwen/eval_metrics.json
+
+---
+
+## 4. 8GB GPU 的中等训练配置
+
+默认 profile 就是 medium-gpu8g：
 
 ```bash
-cd simple_gpn_interpretability
-jupyter notebook
+cd simple_gpn_interpretability_code
+conda run -n qwenenv python run_minimal_train.py \
+  --profile medium-gpu8g \
+  --device cuda \
+  --output-dir outputs \
+  --run-name medium8g
+
+conda run -n qwenenv python run_inference.py \
+  --checkpoint outputs/medium8g/epoch_19.pth \
+  --test-worlds 500
 ```
 
-### 3.2 一键路线（最省事）
+查看可用 profile：
 
-1. 打开并顺序运行 `paper_plots.ipynb`。
-2. 若只想看论文主图，优先运行各个 markdown 标题后的代码单元（Scene Example / Accuracy / Decoding / Intervention）。
-3. 图会保存到 `paper_data/graphs_dir`（部分单元使用 `graphs_dir`，见“已知坑点”）。
-
----
-
-## 4. 论文各部分如何复现（逐项对应）
-
-下面按照论文逻辑从 Figure 1 到 Figure 4 给“代码入口 + 操作步骤 + 输出”。
-
-### 4.1 Figure 1：模型与 in-context 学习曲线
-
-#### A/B（概念图和结构）
-
-- 架构代码：`setup/model.py`。
-- 数据世界构造：`setup/token_world.py`。
-
-#### C（准确率随时间步变化）
-
-- 主入口：`paper_plots.ipynb` 的 **Accuracy of the Model per sequence step** 小节。
-- 使用数据：
-  - `paper_data/sequences/pentagon_worlds.pkl`
-  - `paper_data/model/final_epoch_79.pth`
-- 关键调用：`accuracy_token`、`average_metrics`、`plot_distribution`。
-
-输出：`Accuracy per timestep` 曲线（95% CI）。
+```bash
+conda run -n qwenenv python run_minimal_train.py --list-profiles
+```
 
 ---
 
-### 4.2 Figure 2A：五边形世界可视化
+## 5. 与论文/原仓库配置的差异
 
-- 主入口：`paper_plots.ipynb` 的 **Scene Example** 小节。
-- 关键调用：`assign_token_colors` + `plot_token_world`。
+当前最小实现是“可跑通优先”，不是“全分析复现优先”。
 
-如果你要重新生成五边形序列：
+保留：
 
-- 入口脚本：`setup/sequence_maker.py`
-- 关键函数：`pentagon_shape(...)`、`expand_sequence(...)`、`save_list(...)`
-- 输出文件：`paper_data/sequences/pentagon_worlds.pkl`
+- 最小任务设定（token + displacement -> next token）
+- 连续世界采样与 on-the-fly 训练
+- GRU 主干
 
----
+刻意简化：
 
-### 4.3 Figure 2B：标签/位置解码（label & position decoding）
+- 不包含 decoder SVM 与 intervention 分析
+- 不包含 notebook 全图产线
+- 默认 profile 低于论文强度，便于 8GB GPU 稳定运行
 
-有两种方式。
+若要更接近原始设置，可用：
 
-#### 方式 A：直接用预计算结果作图（最快）
-
-- 在 `paper_plots.ipynb` 的 **Label & Position Decoding** 小节运行。
-- 加载：
-  - `paper_data/results/position_decoder.pkl`
-  - `paper_data/results/label_decoder.pkl`
-- 作图函数：`plot_decoder(...)`（`decoding_analysis/decoder_helpers.py`）。
-
-#### 方式 B：自己重跑解码器
-
-- 打开 `decoding_analysis/run_decoders.ipynb`。
-- 主要流程：
-  1. 加载 `pentagon_worlds.pkl` 和预训练模型。
-  2. `collect_hidden_states(...)` 提取各层隐状态。
-  3. `run_label_decoder(...)` 跑 label 解码。
-  4. `run_tuple_decoder(..., mode="position")` 跑 position 解码。
-
-默认输出会写到 `decoding_analysis/results/`（带时间戳文件名）。
+- profile: paper-like-ref
 
 ---
 
-### 4.4 Figure 2C：tuple 绑定效应（与基线对比）
+## 6. 论文图复现路径（原仓库保留）
 
-#### 直接复现（建议）
+如果你的目标是出论文图，而不是维护训练工程，走这条：
 
-- 在 `paper_plots.ipynb` 的 **Tuple Decoding** 小节运行。
-- 读取：
-  - `paper_data/results/tuple_decoder.pkl`
-  - `paper_data/results/combined_label_position_decoder.pkl`
-- 关键函数：
-  - `load_metric_files(...)`
-  - `merge_results(...)`
-  - `finalize_metrics(...)`
-  - `plot_pos_label_panels(...)`
+1. 进入 simple_gpn_interpretability。
+2. 打开并运行 paper_plots.ipynb。
+3. 需要重跑解码时，使用 decoding_analysis/run_decoders.ipynb。
 
-解释：`combined_label_position_decoder.pkl` 扮演“独立分量乘积基线”相关数据来源。
+这一路径依赖 paper_data 里的现成模型与结果，最省事。
 
 ---
 
-### 4.5 Figure 3A：Token Change（改标签）
+## 7. 已知坑点（原仓库）与当前规避
 
-- 主入口：`paper_plots.ipynb` 的 **Token Change** 与 **Token Change Origin**。
-- 使用序列：`paper_data/sequences/change_at_35.pkl`。
+原仓库里有一些不完整点，最小实现中已规避：
 
-关键分析：
+1. setup/data_processing.py 的 process_data 调用签名不一致。
+2. setup/train_model.py 中 WandB/工具函数耦合导致直接运行不稳定。
+3. analysis 相关模块在当前快照下存在依赖缺口。
 
-1. `compute_binned_accuracy(...)`
-   - 比较“改变位置”和“未改变位置”的准确率轨迹。
-2. `analyze_changed_errors(...)` + `plot_changed_errors_bar(...)`
-   - 分解错误来源（旧标签干扰 vs 其他错误），对应论文中“重学习早期/后期窗口”。
+当前 simple_gpn_interpretability_code 通过以下方式规避：
 
----
-
-### 4.6 Figure 3B：Token Addition（新增 token）
-
-- 主入口：`paper_plots.ipynb` 的 **Token Addition Error**。
-- 使用序列：
-  - `paper_data/sequences/add_at_35.pkl`
-  - `paper_data/sequences/add_at_100.pkl`
-- 核心：`compute_binned_accuracy(..., property_fn1=lambda t: t.hidden)`。
-
-这部分对应“在较早或较晚时间步加入新 token，都能在上下文中学会新绑定”。
+- 统一 process_data 单参数接口。
+- 去除 WandB 强依赖。
+- 训练与推理脚本独立可运行。
+- run_inference.py 改为仅在 --save-plot 时才导入 matplotlib。
 
 ---
 
-### 4.7 Figure 4：Tuple Generalization（OOD 组合泛化）
+## 8. 推荐工作流
 
-- 主入口：`paper_plots.ipynb` 的 **Tuple Generalization**。
-- 使用序列：`paper_data/sequences/always_k.pkl`。
-- 分组定义：
-  - `property_fn1=lambda t: t.label == "k"`
-  - `property_fn2=lambda t: t.coordinates == (1,1)`
+### Level 1（确认链路）
 
-对应论文结论：模型可将已知 token 和已知位置进行新的（训练外）组合绑定。
+- 运行 quick-smoke（2 epoch），确认 checkpoint 和 eval_metrics 产出。
 
----
+### Level 2（8GB GPU 实用训练）
 
-## 5. 从零重跑全流程（不依赖 paper_data 的进阶路线）
+- 运行 medium-gpu8g，观察 train_history 与 tail accuracy。
 
-如果你不是“重画论文图”，而是想完整重建 pipeline：
+### Level 3（论文接近设置）
 
-1. 先用 `setup/token_world.py` + `setup/sequence_maker.py` 生成训练/测试序列。
-2. 用 `setup/train_model.py` 训练模型并保存 checkpoint。
-3. 用 `decoding_analysis/run_decoders.ipynb` 重跑解码器。
-4. 用 `paper_plots.ipynb`（或自定义脚本）统一作图。
+- 切到 paper-like-ref，再按需增加 epoch/批量。
 
-建议顺序：
+### Level 4（完整论文机制分析）
 
-1. 先跑“快速复现”确认图能出。
-2. 再替换为你自己生成的数据。
-3. 最后再重训练模型做全链路复现。
+- 回到 simple_gpn_interpretability 跑解码与干预分析 notebook。
 
 ---
 
-## 6. 当前仓库快照中的已知坑点（复现前先看）
+## 9. 一句话总结
 
-以下是基于当前代码可见的风险点；若你本地有额外私有文件或已安装依赖，可能已被绕过。
+现在这个 workspace 已经同时具备：
 
-1. `accuracy_analysis` 模块在仓库中未找到，但 `paper_plots.ipynb` 和 `Intervention_analysis/intervention_helpers.py` 都在导入它。
-2. `setup/train_model.py` 中调用了 `set_seed(seed)`，但顶部未导入 `set_seed`。
-3. `setup/data_processing.py` 里 `SeqMapDataset.__getitem__` 调用 `process_data(input_sequences, self.seq_config["model_type"])`，与 `process_data` 当前签名（只收一个参数）不一致。
-4. `decoding_analysis/decoder_helpers.py` 把 `Parallel, delayed` 从 `sklearn.calibration` 导入，常见用法应来自 `joblib`。
-5. `decoding_analysis/tuple_helpers.py` 中 `setup_tuple` 使用了 `math/product/LETTERS`，但文件内未见对应导入或定义。
-6. `paper_plots.ipynb` 的 Label 解码绘图段里使用变量 `p`，该单元内未定义，可能导致运行时报错。
-7. `run_decoders.ipynb` 默认结果输出目录是 `decoding_analysis/results`，但 `paper_plots.ipynb` 默认读取 `paper_data/results`；路径不统一时会“算完但画图读不到”。
+- 一套“论文图复现”路径（simple_gpn_interpretability）
+- 一套“工程可运行”路径（simple_gpn_interpretability_code）
 
-如果你的目标是“先稳定复现论文结果”，建议先使用 `paper_data/` 的现成模型和结果文件。
-
----
-
-## 7. 建议你实际操作时的三层策略
-
-### Level 1（最快）：只复现图
-
-- 用 `paper_data/` + `paper_plots.ipynb`。
-
-### Level 2（中等）：重跑解码但不重训练
-
-- 用现成模型 `final_epoch_79.pth` + `run_decoders.ipynb`。
-
-### Level 3（最完整）：全链路重建
-
-- 自己生成序列 + 自己训练 + 自己解码 + 自己作图。
-
----
-
-## 8. 一句话总结
-
-这个 workspace 已经包含论文复现所需的核心资产（模型、序列、解码结果、绘图 notebook）。
-若以“复现论文图”为目标，优先跑 `paper_plots.ipynb`；若以“验证机制是否可重现”为目标，再逐步切到 `run_decoders.ipynb` 和 `train_model.py` 的全链路。
+如果你下一步是继续做模型开发与实验迭代，优先使用 simple_gpn_interpretability_code。
